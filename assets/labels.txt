@@ -1,0 +1,10 @@
+100
+200
+50
+500
+Bounding-Box
+Moneda_1
+Moneda_10
+Moneda_2
+Moneda_20
+Moneda_5
