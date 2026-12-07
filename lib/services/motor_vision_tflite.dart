@@ -14,6 +14,7 @@ class MotorVisionTflite {
   Future<void> cargarModelo({
     String rutaModelo = 'assets/modelo_monedas.tflite',
     String rutaLabels = 'assets/labels.txt',
+    int numThreads = 2,
   }) async {
     final rawLabels = await rootBundle.loadString(rutaLabels);
     _labels = rawLabels
@@ -23,12 +24,13 @@ class MotorVisionTflite {
         .toList();
 
     if (!kIsWeb) {
-      _interpreter = await Interpreter.fromAsset(rutaModelo);
+      final options = InterpreterOptions()..threads = numThreads;
+      _interpreter = await Interpreter.fromAsset(rutaModelo, options: options);
       final inTensor = _interpreter!.getInputTensor(0);
       final outTensor = _interpreter!.getOutputTensor(0);
       debugPrint('Input shape: ${inTensor.shape}, type: ${inTensor.type}');
       debugPrint('Output shape: ${outTensor.shape}, type: ${outTensor.type}');
-      debugPrint('Labels ($_labels.length): $_labels');
+      debugPrint('Labels (${_labels.length}): $_labels');
     }
   }
 
@@ -173,139 +175,141 @@ class MotorVisionTflite {
     final yPlane = frame.planes[0];
     final yRowStride = yPlane.bytesPerRow;
     final yPixelStride = yPlane.bytesPerPixel ?? 1;
+    final yBytes = yPlane.bytes;
 
     final tieneYuv = frame.planes.length >= 3;
-    final uPlane = tieneYuv ? frame.planes[1] : null;
-    final vPlane = tieneYuv ? frame.planes[2] : null;
-    final uvRowStride = uPlane?.bytesPerRow ?? 0;
-    final uvPixelStride = uPlane?.bytesPerPixel ?? 1;
+    final uBytes = tieneYuv ? frame.planes[1].bytes : null;
+    final vBytes = tieneYuv ? frame.planes[2].bytes : null;
+    final uvRowStride = tieneYuv ? frame.planes[1].bytesPerRow : 0;
+    final uvPixelStride = tieneYuv ? (frame.planes[1].bytesPerPixel ?? 1) : 1;
+
+    final totalPixeles = anchoDestino * altoDestino;
 
     if (esFloat) {
-      if (esNchw) {
-        return List.generate(
-          1,
-          (_) => List.generate(
-            3,
-            (c) => List.generate(altoDestino, (y) {
-              final srcY = min(altoSrc - 1, (y * altoSrc) ~/ altoDestino);
-              return List<double>.filled(anchoDestino, 0.0)
-                ..setRange(
-                  0,
-                  anchoDestino,
-                  List.generate(anchoDestino, (x) {
-                    final srcX =
-                        min(anchoSrc - 1, (x * anchoSrc) ~/ anchoDestino);
-                    final rgb = _muestrearRgb(
-                      frame: frame,
-                      srcX: srcX,
-                      srcY: srcY,
-                      yBytes: yPlane.bytes,
-                      yRowStride: yRowStride,
-                      yPixelStride: yPixelStride,
-                      uBytes: uPlane?.bytes,
-                      vBytes: vPlane?.bytes,
-                      uvRowStride: uvRowStride,
-                      uvPixelStride: uvPixelStride,
-                    );
-                    return rgb[c] / 255.0;
-                  }),
-                );
-            }),
-          ),
-        );
+      final buffer = Float32List(totalPixeles * 3);
+
+      for (int y = 0; y < altoDestino; y++) {
+        final srcY = min(altoSrc - 1, (y * altoSrc) ~/ altoDestino);
+        final uvY = srcY >> 1;
+
+        for (int x = 0; x < anchoDestino; x++) {
+          final srcX = min(anchoSrc - 1, (x * anchoSrc) ~/ anchoDestino);
+
+          int r = 0;
+          int g = 0;
+          int b = 0;
+
+          if (frame.planes.length == 1 || uBytes == null || vBytes == null) {
+            final rowStride = yPlane.bytesPerRow;
+            final pixelStride = yPlane.bytesPerPixel ?? 4;
+            final idx = srcY * rowStride + srcX * pixelStride;
+            if (idx + 2 < yBytes.length) {
+              b = yBytes[idx];
+              g = yBytes[idx + 1];
+              r = yBytes[idx + 2];
+            }
+          } else {
+            final yIdx = srcY * yRowStride + srcX * yPixelStride;
+            final uvIdx = uvY * uvRowStride + (srcX >> 1) * uvPixelStride;
+
+            final yVal = yIdx < yBytes.length ? yBytes[yIdx] : 0;
+            final uVal = uvIdx < uBytes.length ? uBytes[uvIdx] : 128;
+            final vVal = uvIdx < vBytes.length ? vBytes[uvIdx] : 128;
+
+            final yf = yVal.toDouble();
+            final uf = uVal.toDouble() - 128.0;
+            final vf = vVal.toDouble() - 128.0;
+
+            r = (yf + 1.402 * vf).round().clamp(0, 255);
+            g = (yf - 0.344136 * uf - 0.714136 * vf).round().clamp(0, 255);
+            b = (yf + 1.772 * uf).round().clamp(0, 255);
+          }
+
+          final rf = r / 255.0;
+          final gf = g / 255.0;
+          final bf = b / 255.0;
+
+          if (esNchw) {
+            final idx = y * anchoDestino + x;
+            buffer[idx] = rf;
+            buffer[totalPixeles + idx] = gf;
+            buffer[(totalPixeles << 1) + idx] = bf;
+          } else {
+            final idx = (y * anchoDestino + x) * 3;
+            buffer[idx] = rf;
+            buffer[idx + 1] = gf;
+            buffer[idx + 2] = bf;
+          }
+        }
       }
 
-      return List.generate(
+      return buffer.reshape([
         1,
-        (_) => List.generate(altoDestino, (y) {
-          final srcY = min(altoSrc - 1, (y * altoSrc) ~/ altoDestino);
-          return List.generate(anchoDestino, (x) {
-            final srcX = min(anchoSrc - 1, (x * anchoSrc) ~/ anchoDestino);
-            final rgb = _muestrearRgb(
-              frame: frame,
-              srcX: srcX,
-              srcY: srcY,
-              yBytes: yPlane.bytes,
-              yRowStride: yRowStride,
-              yPixelStride: yPixelStride,
-              uBytes: uPlane?.bytes,
-              vBytes: vPlane?.bytes,
-              uvRowStride: uvRowStride,
-              uvPixelStride: uvPixelStride,
-            );
-            return [rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0];
-          });
-        }),
-      );
+        if (esNchw) 3 else altoDestino,
+        if (esNchw) altoDestino else anchoDestino,
+        if (esNchw) anchoDestino else 3,
+      ]);
     } else {
-      return List.generate(
-        1,
-        (_) => List.generate(altoDestino, (y) {
-          final srcY = min(altoSrc - 1, (y * altoSrc) ~/ altoDestino);
-          return List.generate(anchoDestino, (x) {
-            final srcX = min(anchoSrc - 1, (x * anchoSrc) ~/ anchoDestino);
-            return _muestrearRgb(
-              frame: frame,
-              srcX: srcX,
-              srcY: srcY,
-              yBytes: yPlane.bytes,
-              yRowStride: yRowStride,
-              yPixelStride: yPixelStride,
-              uBytes: uPlane?.bytes,
-              vBytes: vPlane?.bytes,
-              uvRowStride: uvRowStride,
-              uvPixelStride: uvPixelStride,
-            );
-          });
-        }),
-      );
-    }
-  }
+      final buffer = Uint8List(totalPixeles * 3);
 
-  List<int> _muestrearRgb({
-    required CameraImage frame,
-    required int srcX,
-    required int srcY,
-    required Uint8List yBytes,
-    required int yRowStride,
-    required int yPixelStride,
-    required Uint8List? uBytes,
-    required Uint8List? vBytes,
-    required int uvRowStride,
-    required int uvPixelStride,
-  }) {
-    if (frame.planes.length == 1 || uBytes == null || vBytes == null) {
-      final rowStride = frame.planes[0].bytesPerRow;
-      final pixelStride = frame.planes[0].bytesPerPixel ?? 4;
-      final idx = srcY * rowStride + srcX * pixelStride;
-      final bytes = frame.planes[0].bytes;
-      if (idx + 2 < bytes.length) {
-        final b = bytes[idx];
-        final g = bytes[idx + 1];
-        final r = bytes[idx + 2];
-        return [r, g, b];
+      for (int y = 0; y < altoDestino; y++) {
+        final srcY = min(altoSrc - 1, (y * altoSrc) ~/ altoDestino);
+        final uvY = srcY >> 1;
+
+        for (int x = 0; x < anchoDestino; x++) {
+          final srcX = min(anchoSrc - 1, (x * anchoSrc) ~/ anchoDestino);
+
+          int r = 0;
+          int g = 0;
+          int b = 0;
+
+          if (frame.planes.length == 1 || uBytes == null || vBytes == null) {
+            final rowStride = yPlane.bytesPerRow;
+            final pixelStride = yPlane.bytesPerPixel ?? 4;
+            final idx = srcY * rowStride + srcX * pixelStride;
+            if (idx + 2 < yBytes.length) {
+              b = yBytes[idx];
+              g = yBytes[idx + 1];
+              r = yBytes[idx + 2];
+            }
+          } else {
+            final yIdx = srcY * yRowStride + srcX * yPixelStride;
+            final uvIdx = uvY * uvRowStride + (srcX >> 1) * uvPixelStride;
+
+            final yVal = yIdx < yBytes.length ? yBytes[yIdx] : 0;
+            final uVal = uvIdx < uBytes.length ? uBytes[uvIdx] : 128;
+            final vVal = uvIdx < vBytes.length ? vBytes[uvIdx] : 128;
+
+            final yf = yVal.toDouble();
+            final uf = uVal.toDouble() - 128.0;
+            final vf = vVal.toDouble() - 128.0;
+
+            r = (yf + 1.402 * vf).round().clamp(0, 255);
+            g = (yf - 0.344136 * uf - 0.714136 * vf).round().clamp(0, 255);
+            b = (yf + 1.772 * uf).round().clamp(0, 255);
+          }
+
+          if (esNchw) {
+            final idx = y * anchoDestino + x;
+            buffer[idx] = r;
+            buffer[totalPixeles + idx] = g;
+            buffer[(totalPixeles << 1) + idx] = b;
+          } else {
+            final idx = (y * anchoDestino + x) * 3;
+            buffer[idx] = r;
+            buffer[idx + 1] = g;
+            buffer[idx + 2] = b;
+          }
+        }
       }
-      return [0, 0, 0];
+
+      return buffer.reshape([
+        1,
+        if (esNchw) 3 else altoDestino,
+        if (esNchw) altoDestino else anchoDestino,
+        if (esNchw) anchoDestino else 3,
+      ]);
     }
-
-    final yIdx = srcY * yRowStride + srcX * yPixelStride;
-    final uvX = srcX >> 1;
-    final uvY = srcY >> 1;
-    final uvIdx = uvY * uvRowStride + uvX * uvPixelStride;
-
-    final yVal = yIdx < yBytes.length ? yBytes[yIdx] : 0;
-    final uVal = uvIdx < uBytes.length ? uBytes[uvIdx] : 128;
-    final vVal = uvIdx < vBytes.length ? vBytes[uvIdx] : 128;
-
-    final yf = yVal.toDouble();
-    final uf = uVal.toDouble() - 128.0;
-    final vf = vVal.toDouble() - 128.0;
-
-    final r = (yf + 1.402 * vf).round().clamp(0, 255);
-    final g = (yf - 0.344136 * uf - 0.714136 * vf).round().clamp(0, 255);
-    final b = (yf + 1.772 * uf).round().clamp(0, 255);
-
-    return [r, g, b];
   }
 
   void dispose() {
