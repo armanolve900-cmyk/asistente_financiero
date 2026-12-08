@@ -1,18 +1,25 @@
+/// Representa el resultado de detectar una moneda o un billete en un cuadro de visión.
 class DeteccionMoneda {
+  /// Etiqueta cruda devuelta por el modelo (por ejemplo, 'Moneda_5' o '100').
   final String etiqueta;
+
+  /// Valor numérico entero en pesos mexicanos (0 si no corresponde a un valor monetario).
   final int valorPesos;
+
+  /// Nivel de certeza o confianza de la detección (usualmente entre 0.0 y 1.0).
   final double confianza;
 
+  /// Constructor constante para crear instancias inmutables de forma eficiente.
   const DeteccionMoneda({
     required this.etiqueta,
     required this.valorPesos,
     required this.confianza,
   });
 
-  /// Traduce la etiqueta del modelo (ej. 'Moneda_5') a un texto claro para UI y voz
+  /// Traduce la etiqueta del modelo (ej. 'Moneda_5') a un texto claro para UI y voz.
   String get textoAmigable => traducirEtiqueta(etiqueta);
 
-  /// Crea una instancia calculando automáticamente el valor en pesos desde la etiqueta
+  /// Crea una instancia calculando automáticamente el valor en pesos desde la etiqueta.
   factory DeteccionMoneda.desdeEtiqueta({
     required String etiqueta,
     required double confianza,
@@ -24,6 +31,7 @@ class DeteccionMoneda {
     );
   }
 
+  /// Convierte una etiqueta técnica del modelo en una descripción legible en español.
   static String traducirEtiqueta(String label) {
     switch (label) {
       case 'Moneda_1':
@@ -44,13 +52,16 @@ class DeteccionMoneda {
         return 'Billete de 200 pesos';
       case '500':
         return 'Billete de 500 pesos';
+      // Evita anunciar o mostrar texto si la etiqueta es solo un cuadro delimitador genérico.
       case 'Bounding-Box':
         return '';
+      // Si llega una etiqueta desconocida, se devuelve tal cual para no perder información.
       default:
         return label;
     }
   }
 
+  /// Obtiene el valor numérico en pesos asociado a la etiqueta del modelo.
   static int calcularValorPesos(String label) {
     switch (label) {
       case 'Moneda_1':
@@ -71,6 +82,7 @@ class DeteccionMoneda {
         return 200;
       case '500':
         return 500;
+      // Devuelve 0 para etiquetas no monetarias o desconocidas y evitar alterar totales.
       default:
         return 0;
     }
